@@ -1,0 +1,14 @@
+# 构建产物
+dist/
+app/build/
+app/app/build/
+app/.gradle/
+app/app/src/main/assets/
+# 本地配置与签名（不入库）
+app/local.properties
+app/keystore.properties
+*.jks
+*.keystore
+# 本地开发记录（含设备与网络细节，不公开）
+docs/dev-log/
+.DS_Store

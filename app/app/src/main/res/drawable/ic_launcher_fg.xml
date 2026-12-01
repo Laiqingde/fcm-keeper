@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动图标前景：中心信号点 + 两层电波（推送信号）。108dp 画布，图形落在中间 66dp 安全区内 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M54,46.5A7.5,7.5 0,1 1,46.5,54 7.5,7.5 0,0 1,54,46.5Z"/>
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M65.31,42.69A16,16 0,0 1,65.31,65.31M42.69,65.31A16,16 0,0 1,42.69,42.69"/>
+    <path android:strokeColor="#B3FFFFFF" android:strokeWidth="5" android:strokeLineCap="round"
+        android:pathData="M72.38,35.62A26,26 0,0 1,72.38,72.38M35.62,72.38A26,26 0,0 1,35.62,35.62"/>
+</vector>
