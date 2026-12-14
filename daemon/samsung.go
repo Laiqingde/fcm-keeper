@@ -41,6 +41,7 @@ type SamsungGms struct {
 	GmsUid   int
 	Uids     []int
 	GmsOK    bool // 以 GMS 的 uid 能连上外网
+	SelfOK   bool // root 自己能连上外网；false 表示整机断网而不是被拦
 }
 
 // parsePackageUids 解析 `cmd package list packages -U` 的输出，返回包名 → uid。
@@ -133,16 +134,21 @@ func selfCanConnect() bool {
 func samsungState() SamsungGms {
 	s := SamsungGms{Present: isSamsung(), Charging: chargingFrom(batteryStatus)}
 	if !s.Present {
-		s.GmsOK = true
+		s.GmsOK, s.SelfOK = true, true
 		return s
 	}
 	s.GmsUid, s.Uids = uidsFrom(packageUids())
 	if s.GmsUid == 0 {
-		s.GmsOK = true
+		s.GmsOK, s.SelfOK = true, true
 		return s
 	}
 	s.GmsOK = uidCanConnect(s.GmsUid)
-	s.Limit = !s.GmsOK && selfCanConnect()
+	if s.GmsOK {
+		s.SelfOK = true
+	} else {
+		s.SelfOK = selfCanConnect()
+	}
+	s.Limit = !s.GmsOK && s.SelfOK
 	return s
 }
 
@@ -170,11 +176,17 @@ func firstLine(s string) string {
 	return s
 }
 
+// applySamsung 把探测结果写进状态文件，供 App 展示。
+func (k *Keeper) applySamsung(sa SamsungGms) {
+	k.st.SamsungPresent, k.st.SamsungLimit = sa.Present, sa.Limit
+	k.st.SamsungCharging, k.st.SamsungGmsOK = sa.Charging, sa.GmsOK
+	k.st.SamsungSelfOK = sa.SelfOK
+}
+
 // fixSamsung 发现 GMS 确实被拦时放开全部相关 uid；只有确认恢复后才计数，返回本轮状态。
 func (k *Keeper) fixSamsung() SamsungGms {
 	sa := samsungState()
-	k.st.SamsungPresent, k.st.SamsungLimit = sa.Present, sa.Limit
-	k.st.SamsungCharging, k.st.SamsungGmsOK = sa.Charging, sa.GmsOK
+	k.applySamsung(sa)
 	if !sa.Limit || sa.GmsUid == 0 {
 		return sa
 	}
@@ -187,6 +199,8 @@ func (k *Keeper) fixSamsung() SamsungGms {
 	sa.GmsOK = uidCanConnect(sa.GmsUid)
 	k.st.SamsungGmsOK = sa.GmsOK
 	if sa.GmsOK {
+		sa.SelfOK = true
+		k.st.SamsungSelfOK = true
 		k.st.SamsungUnblocks++
 		if k.hist != nil {
 			k.hist.append(HistRec{K: "u", T: time.Now().Unix()})

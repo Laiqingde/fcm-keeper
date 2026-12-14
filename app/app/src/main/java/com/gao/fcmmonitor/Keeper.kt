@@ -1,6 +1,9 @@
 package com.gao.fcmmonitor
 
 import android.content.Context
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -9,6 +12,7 @@ import java.util.concurrent.TimeUnit
 object Keeper {
     private const val DIR = "/data/adb/fcm-keeper"
     private const val BIN = "$DIR/fcm-keeper-run"
+    private const val CONFIG = "$DIR/config.json"
 
     data class Result(val code: Int, val out: String)
 
@@ -73,4 +77,69 @@ object Keeper {
     fun stop(): Result = su("sh $DIR/stop.sh")
     fun checkNow(): Result = su("$BIN samsung fix; $BIN fw-ensure", 60)
     fun log(lines: Int = 200): String = su("tail -n $lines $DIR/events.log").out
+
+    /** 守护程序的检测节奏设置；App 总是写全量字段。 */
+    data class Config(
+        val quietEnabled: Boolean = false,
+        val quietStart: String = "23:00",
+        val quietEnd: String = "07:00",
+        val nightAutoEnabled: Boolean = false,
+        val backoffEnabled: Boolean = true,
+        val backoffMaxMin: Int = 60,
+        val idlePollMin: Int = 30,
+    )
+
+    private val cfgLock = Mutex()
+
+    private fun validTime(s: String) = Regex("""^([01]\d|2[0-3]):[0-5]\d$""").matches(s)
+
+    /** 读取 config.json；第二个返回值表示是否读到有效配置，失败时返回默认值。 */
+    fun readConfig(): Pair<Config, Boolean> {
+        val r = su("cat $CONFIG", 10)
+        if (r.code != 0) return Config() to false
+        return try {
+            val o = JSONObject(r.out)
+            if (o.optInt("v") != 1) return Config() to false
+            val start = o.optString("quiet_start")
+            val end = o.optString("quiet_end")
+            Config(
+                quietEnabled = o.optBoolean("quiet_enabled"),
+                quietStart = if (validTime(start)) start else Config().quietStart,
+                quietEnd = if (validTime(end)) end else Config().quietEnd,
+                nightAutoEnabled = o.optBoolean("night_auto_enabled"),
+                backoffEnabled = o.optBoolean("backoff_enabled", true),
+                backoffMaxMin = o.optInt("backoff_max_min", 60),
+                idlePollMin = o.optInt("idle_poll_min", 30),
+            ) to true
+        } catch (e: Exception) {
+            Config() to false
+        }
+    }
+
+    /**
+     * 保存设置：先写 App 私有目录，再用同目录 tmp + mv 原子替换到 /data/adb/fcm-keeper/config.json。
+     * night_keys 是标定数据，App 不改它：读出文件里已有的数组原样写回。
+     */
+    suspend fun saveConfig(ctx: Context, c: Config): Result = cfgLock.withLock {
+        val raw = su("cat $CONFIG", 10)
+        val keys = try { JSONObject(raw.out).optJSONArray("night_keys") ?: JSONArray() } catch (e: Exception) { JSONArray() }
+        val json = JSONObject().apply {
+            put("v", 1)
+            put("quiet_enabled", c.quietEnabled)
+            put("quiet_start", c.quietStart)
+            put("quiet_end", c.quietEnd)
+            put("night_auto_enabled", c.nightAutoEnabled)
+            put("night_keys", keys)
+            put("backoff_enabled", c.backoffEnabled)
+            put("backoff_max_min", c.backoffMaxMin)
+            put("idle_poll_min", c.idlePollMin)
+        }
+        val src = File(ctx.filesDir, "config.json")
+        try {
+            src.writeText(json.toString())
+        } catch (e: Exception) {
+            return@withLock Result(-1, "写入配置失败：${e.message}")
+        }
+        su("cat ${src.absolutePath} > $CONFIG.tmp && mv -f $CONFIG.tmp $CONFIG")
+    }
 }

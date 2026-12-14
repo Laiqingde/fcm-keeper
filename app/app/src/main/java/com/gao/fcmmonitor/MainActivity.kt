@@ -3,6 +3,7 @@ package com.gao.fcmmonitor
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -19,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.Locale
 
 class MainActivity : Activity() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -390,6 +393,20 @@ class MainActivity : Activity() {
                 append("累计放开三星拦截 ${st.optInt("samsung_unblocks")} 次\n")
                 append("上次检查：${st.optString("last_check")}\n")
                 append("熄屏唤醒定时器：${if (st.optBoolean("wakeable_timer")) "可用" else "不可用"}\n")
+
+                val rhythm = Status.of(st)
+                append("\n【检测节奏】\n")
+                append("当前检查间隔：${if (rhythm.intervalMin > 0) "${rhythm.intervalMin} 分钟" else "未知"}\n")
+                append("免检测：${when {
+                    !rhythm.quiet -> "否"
+                    rhythm.quietReason == "night-power-save" -> "是 · 夜间省电中"
+                    rhythm.quietUntil.isNotEmpty() -> "是 · 免检测至 ${rhythm.quietUntil}"
+                    else -> "是 · 手动时段"
+                }}\n")
+                append("退避等级：${rhythm.backoffLevel}\n")
+                append("联网受限：${if (rhythm.restricted) "是" else "否"}\n")
+                append("本轮轻量探测：${if (rhythm.probe) "是" else "否"}\n")
+                append("普通省电模式：${if (rhythm.powerSave) "已开启" else "未开启"}（不影响检测）\n")
             }
         }
         AlertDialog.Builder(this).setTitle("详情").setView(dialogText(body.trim()))
@@ -406,9 +423,89 @@ class MainActivity : Activity() {
     }
 
     private fun showSettings() {
+        scope.launch {
+            val (cfg, _) = withContext(Dispatchers.IO) { Keeper.readConfig() }
+            savePrefs(cfg)
+            settingsDialog(cfg)
+        }
+    }
+
+    private fun savePrefs(cfg: Keeper.Config) {
+        prefs.edit()
+            .putBoolean(MonitorService.KEY_QUIET_ENABLED, cfg.quietEnabled)
+            .putString(MonitorService.KEY_QUIET_START, cfg.quietStart)
+            .putString(MonitorService.KEY_QUIET_END, cfg.quietEnd)
+            .putBoolean(MonitorService.KEY_NIGHT_AUTO, cfg.nightAutoEnabled)
+            .putBoolean(MonitorService.KEY_BACKOFF, cfg.backoffEnabled)
+            .apply()
+    }
+
+    private fun pickTime(cur: String, onPicked: (String) -> Unit) {
+        val h = cur.substringBefore(':').toIntOrNull() ?: 0
+        val m = cur.substringAfter(':', "0").toIntOrNull() ?: 0
+        TimePickerDialog(this, { _, hh, mm ->
+            onPicked(String.format(Locale.US, "%02d:%02d", hh, mm))
+        }, h, m, true).show()
+    }
+
+    private fun settingsDialog(cfg: Keeper.Config) {
+        var cur = cfg
+        fun persist() {
+            val snapshot = cur
+            savePrefs(snapshot)
+            scope.launch {
+                val r = withContext(Dispatchers.IO) { Keeper.saveConfig(this@MainActivity, snapshot) }
+                Toast.makeText(this@MainActivity,
+                    if (r.code == 0) "已保存" else "保存失败，需要 root", Toast.LENGTH_SHORT).show()
+            }
+        }
+        fun hint(s: String) = TextView(this).apply {
+            text = s
+            textSize = 13f
+            setPadding(0, px(4), 0, px(10))
+        }
+
+        val startBtn = pill(cur.quietStart, pal.textPrimary, pal.neutral) {}
+        val endBtn = pill(cur.quietEnd, pal.textPrimary, pal.neutral) {}
+        startBtn.setOnClickListener {
+            pickTime(cur.quietStart) { v -> cur = cur.copy(quietStart = v); startBtn.text = v; persist() }
+        }
+        endBtn.setOnClickListener {
+            pickTime(cur.quietEnd) { v -> cur = cur.copy(quietEnd = v); endBtn.text = v; persist() }
+        }
+
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(22), px(12), px(22), px(4))
+            addView(Switch(this@MainActivity).apply {
+                text = "免检测时段"
+                textSize = 15f
+                isChecked = cur.quietEnabled
+                setOnCheckedChangeListener { _, on -> cur = cur.copy(quietEnabled = on); persist() }
+            })
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(text(14f, pal.textPrimary).apply { text = "起始" })
+                addView(startBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8); marginEnd = px(18) })
+                addView(text(14f, pal.textPrimary).apply { text = "结束" })
+                addView(endBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = px(8) })
+            })
+            addView(hint("时段内守护程序完全不检测；起止时间跨零点（如 23:00 到 07:00）同样生效。"))
+            addView(Switch(this@MainActivity).apply {
+                text = "自动识别夜间省电"
+                textSize = 15f
+                isChecked = cur.nightAutoEnabled
+                setOnCheckedChangeListener { _, on -> cur = cur.copy(nightAutoEnabled = on); persist() }
+            })
+            addView(hint(if (Status.of(last?.optJSONObject("status")).nightCalibrated)
+                "系统进入夜间省电时不检测；普通省电模式仍正常检测" else "未标定，暂不可用"))
+            addView(Switch(this@MainActivity).apply {
+                text = "联网受限时间隔自动拉长"
+                textSize = 15f
+                isChecked = cur.backoffEnabled
+                setOnCheckedChangeListener { _, on -> cur = cur.copy(backoffEnabled = on); persist() }
+            })
+            addView(hint("受限时间隔按 3→6→12→24→48→60 分钟逐级拉长，并改走轻量探测；恢复后自动回到 3 分钟。"))
             addView(Switch(this@MainActivity).apply {
                 text = "取得 root 后自动启动守护进程"
                 textSize = 15f
@@ -417,11 +514,12 @@ class MainActivity : Activity() {
             })
             addView(TextView(this@MainActivity).apply {
                 textSize = 13f
-                setPadding(0, px(10), 0, 0)
+                setPadding(0, px(4), 0, 0)
                 text = "开机后 App 在后台每分钟（亮屏时）探测一次 root，拿到后若守护进程没在运行就自动启动。\n在主页点「停止」后，本次开机内不再自动启动。"
             })
         }
-        AlertDialog.Builder(this).setTitle("设置").setView(box).setPositiveButton("完成", null).show()
+        AlertDialog.Builder(this).setTitle("设置").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("完成", null).show()
     }
 
     private fun showAbout() {

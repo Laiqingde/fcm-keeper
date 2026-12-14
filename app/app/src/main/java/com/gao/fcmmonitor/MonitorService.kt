@@ -97,6 +97,11 @@ class MonitorService : Service() {
         const val PREFS = "fcm_monitor"
         const val KEY_AUTOSTART = "autostart"
         const val KEY_USER_STOPPED = "user_stopped"
+        const val KEY_QUIET_ENABLED = "quiet_enabled"
+        const val KEY_QUIET_START = "quiet_start"
+        const val KEY_QUIET_END = "quiet_end"
+        const val KEY_NIGHT_AUTO = "night_auto_enabled"
+        const val KEY_BACKOFF = "backoff_enabled"
 
         fun ensureRunning(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, MonitorService::class.java))

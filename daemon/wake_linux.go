@@ -11,14 +11,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// WakeTimer 是能把设备从休眠中唤醒的周期定时器（CLOCK_BOOTTIME_ALARM）；
-// 普通 sleep 在 CPU 挂起时不计时，熄屏后会无限推迟。
+// WakeTimer 是能把设备从休眠中唤醒的一次性定时器（CLOCK_BOOTTIME_ALARM）；
+// 普通 sleep 在 CPU 挂起时不计时，熄屏后会无限推迟。每轮检查后用 Reset 重新设定间隔，
+// 这样免检测时段和退避才能动态改变唤醒节奏。
 type WakeTimer struct {
 	fd       int
 	Wakeable bool
 }
 
-func newWakeTimer(interval time.Duration) (*WakeTimer, error) {
+func newWakeTimer(d time.Duration) (*WakeTimer, error) {
 	wakeable := true
 	fd, err := unix.TimerfdCreate(unix.CLOCK_BOOTTIME_ALARM, unix.TFD_CLOEXEC)
 	if err != nil {
@@ -28,15 +29,24 @@ func newWakeTimer(interval time.Duration) (*WakeTimer, error) {
 			return nil, err
 		}
 	}
-	ts := unix.NsecToTimespec(int64(interval))
-	if err := unix.TimerfdSettime(fd, 0, &unix.ItimerSpec{Interval: ts, Value: ts}, nil); err != nil {
+	w := &WakeTimer{fd: fd, Wakeable: wakeable}
+	if err := w.Reset(d); err != nil {
 		unix.Close(fd)
 		return nil, err
 	}
-	return &WakeTimer{fd: fd, Wakeable: wakeable}, nil
+	return w, nil
 }
 
-// Wait 阻塞到下一次到期，返回期间错过的次数（>1 表示有周期被跳过）。
+// Reset 把定时器重新设为 d 之后一次性到期；d<=0 视为立即到期。
+func (w *WakeTimer) Reset(d time.Duration) error {
+	ts := unix.Timespec{Nsec: 1}
+	if d > 0 {
+		ts = unix.NsecToTimespec(int64(d))
+	}
+	return unix.TimerfdSettime(w.fd, 0, &unix.ItimerSpec{Value: ts}, nil)
+}
+
+// Wait 阻塞到下一次到期，返回期间到期的次数。
 func (w *WakeTimer) Wait() (uint64, error) {
 	buf := make([]byte, 8)
 	for {
