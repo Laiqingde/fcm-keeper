@@ -11,4 +11,5 @@ app/keystore.properties
 *.keystore
 # 本地开发记录（含设备与网络细节，不公开）
 docs/dev-log/
+dump/
 .DS_Store

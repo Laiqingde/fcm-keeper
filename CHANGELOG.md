@@ -2,6 +2,19 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。App 和守护程序各自有版本号：App 的 APK 里内置了对应版本的守护程序。
 
+## [守护程序 0.6.0] — 2026-12-13
+
+修复一个可能导致整机重启的问题。App 未改动，仍是 0.4.0。
+
+### 守护程序（`daemon/`）
+- 不再用 `dumpsys alarm` 判断三星拦截状态。该命令由 system_server 在持有 `AlarmManagerService` 锁时向管道写出，客户端在熄屏休眠时被冻结后，system_server 会卡在 `write` 上，主线程等锁被 Watchdog 判定为 `Blocked in handler`，最终杀掉 system_server 导致整机重启。现在改为用 `cmd package list packages -U` 取 uid、读 sysfs 电池状态，并以 GMS 的 uid 发一次探测连接来判断是否被拦；网络本身不通时不判定为拦截。
+- 所有外部命令加 10 秒硬超时；在 Linux/Android 上命令自成进程组，超时后整组杀掉，保证 `su` 拉起的 `dumpsys` / `nc` 子进程不会变成孤儿继续持有 system_server 的锁。
+- `snapshot` 不再现场执行 `dumpsys` 和 uid 探测，只读 `status.json`、`history.jsonl`、`events.log`；`gcm`、`samsung` 字段改由守护程序状态填充，App 每 10 / 60 秒刷新时的开销随之降低。
+- 每轮检查只执行一次 `dumpsys activity service GcmService`，历史采样复用同一份结果，不再重复 dump。
+- `status.json` 新增 `wakelock`（是否成功持有内核 wakelock）、`connected_at`、`last_close`、`samsung_present`、`samsung_gms_can_connect`。
+- 「自动放开拦截」只在确认 GMS 恢复联网后计数，不再把失败的尝试算进去。
+- 只在三星机型上调用三星私有的联网管理事务。
+
 ## [App 0.4.0 / 守护程序 0.5.0] — 2026-12-01
 
 首个公开版本。

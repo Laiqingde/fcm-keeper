@@ -53,9 +53,13 @@ func (w *WakeTimer) Wait() (uint64, error) {
 
 const wakeLockName = "fcm-keeper"
 
-// acquireWakeLock 持有内核 wakelock，超时自动释放，防止进程异常时一直不让设备休眠。
-func acquireWakeLock(timeout time.Duration) {
-	_ = os.WriteFile("/sys/power/wake_lock", []byte(wakeLockName+" "+strconv.FormatInt(int64(timeout), 10)), 0)
+// acquireWakeLock 尝试持有内核 wakelock（超时自动释放），返回是否成功。
+// sysfs 的超时单位是毫秒；部分内核不提供 CONFIG_PM_WAKELOCKS，此时要暴露出来，
+// 便于解释熄屏检查被打断。
+func acquireWakeLock(timeout time.Duration) bool {
+	err := os.WriteFile("/sys/power/wake_lock",
+		[]byte(wakeLockName+" "+strconv.FormatInt(timeout.Milliseconds(), 10)), 0)
+	return err == nil
 }
 
 func releaseWakeLock() {

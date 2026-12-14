@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.5.0"
+const version = "0.6.0"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -58,6 +58,11 @@ type Status struct {
 	SamsungLimit    bool      `json:"samsung_limit"`
 	SamsungCharging bool      `json:"samsung_charging"`
 	SamsungUnblocks int       `json:"samsung_unblocks"`
+	SamsungPresent  bool      `json:"samsung_present"`
+	SamsungGmsOK    bool      `json:"samsung_gms_can_connect"`
+	ConnectedAt     int64     `json:"connected_at,omitempty"`
+	LastClose       string    `json:"last_close,omitempty"`
+	WakeLock        bool      `json:"wakelock"`
 	HostsIPs        []string  `json:"hosts_ips,omitempty"`
 }
 
@@ -99,6 +104,23 @@ func (k *Keeper) observe(g GcmState) {
 	if t := g.lastServerData(); t.After(k.st.LastServerRx) {
 		k.st.LastServerRx = t
 	}
+	var closeMsg string
+	var closeT time.Time
+	for _, e := range g.Events {
+		switch {
+		case e.Msg == "Connected":
+			if e.T.Unix() > k.st.ConnectedAt {
+				k.st.ConnectedAt = e.T.Unix()
+			}
+		case strings.HasPrefix(e.Msg, "Close "):
+			if e.T.After(closeT) {
+				closeT, closeMsg = e.T, e.T.Format("15:04:05")+" "+e.Msg
+			}
+		}
+	}
+	if closeMsg != "" {
+		k.st.LastClose = closeMsg
+	}
 }
 
 // waitFor 轮询 GcmService，直到 since 之后出现满足 pred 的事件或超时。
@@ -119,7 +141,8 @@ func (k *Keeper) waitFor(since time.Time, timeout time.Duration, pred func(strin
 }
 
 // cycle 是一次完整检查：近期有数据→跳过；否则发心跳，没有 Ack 就判定假在线并强制重连。
-func (k *Keeper) cycle() {
+// 返回本轮最新的 GcmState、三星状态，以及 dump 是否成功（失败时不记录历史采样）。
+func (k *Keeper) cycle() (GcmState, SamsungGms, bool) {
 	k.st.Checks++
 	if n, err := ensureFirewall(); err != nil {
 		k.log("ERROR 放行规则写入失败：%v", err)
@@ -127,27 +150,26 @@ func (k *Keeper) cycle() {
 		k.st.FirewallFixes += n
 		k.log("补上三星防火墙放行规则 %d 条", n)
 	}
-	k.fixSamsung()
+	sam := k.fixSamsung()
 	g, err := k.sh.dump()
 	if err != nil {
 		k.st.LastCheck = "error: " + err.Error()
 		k.log("ERROR %v", err)
-		return
+		return GcmState{}, sam, false
 	}
 	k.observe(g)
 	if !g.Connected {
 		k.log("未连接（网络 %s），尝试重连", g.InUse)
-		k.reconnect(g, "not-connected")
-		return
+		return k.reconnect(g, "not-connected"), sam, true
 	}
 	if age := time.Since(g.lastServerData()); age < k.cfg.FreshWindow {
 		k.st.LastCheck = fmt.Sprintf("alive: %ds 前收到过数据", int(age.Seconds()))
-		return
+		return g, sam, true
 	}
 	t0 := time.Now().Add(-500 * time.Millisecond)
 	if err := k.sh.broadcast(actHeartbeat); err != nil {
 		k.log("ERROR %v", err)
-		return
+		return g, sam, true
 	}
 	k.st.Heartbeats++
 	if _, g2, ok := k.waitFor(t0, k.cfg.AckWait, func(m string) bool {
@@ -156,22 +178,22 @@ func (k *Keeper) cycle() {
 		k.observe(g2)
 		k.consecErr = 0
 		k.st.LastCheck = "alive: 心跳已确认"
-		return
+		return g2, sam, true
 	} else {
 		k.observe(g2)
 		if _, sent := g2.findAfter(t0, func(m string) bool { return strings.HasPrefix(m, "Sent Client HB") }); !sent {
 			k.st.LastCheck = "skip: GMS 未执行心跳（限频）"
 			k.log("心跳未被 GMS 执行（可能限频），本轮跳过")
-			return
+			return g2, sam, true
 		}
 	}
 	k.st.Zombies++
 	k.recordDrop(g.IP)
 	k.log("假在线：%s/%s:%d 心跳 %ds 无 Ack，强制重连", g.Host, g.IP, g.Port, int(k.cfg.AckWait.Seconds()))
-	k.reconnect(g, "zombie")
+	return k.reconnect(g, "zombie"), sam, true
 }
 
-func (k *Keeper) reconnect(g GcmState, reason string) {
+func (k *Keeper) reconnect(g GcmState, reason string) GcmState {
 	t0 := time.Now().Add(-500 * time.Millisecond)
 	killed := 0
 	if g.Connected {
@@ -187,7 +209,7 @@ func (k *Keeper) reconnect(g GcmState, reason string) {
 		k.st.LastCheck = "reconnected(" + reason + ")"
 		k.log("重连成功（%s，销毁 %d 个 socket）用时 %.1fs → %s/%s:%d", reason, killed,
 			e.T.Sub(t0).Seconds(), g2.Host, g2.IP, g2.Port)
-		return
+		return g2
 	}
 	k.consecErr++
 	k.st.ReconnectFail++
@@ -196,6 +218,7 @@ func (k *Keeper) reconnect(g GcmState, reason string) {
 	if k.consecErr >= k.cfg.FailSwitch {
 		k.switchIP("连续重连失败", map[string]bool{g.IP: true})
 	}
+	return g2
 }
 
 func (k *Keeper) recordDrop(ip string) {
@@ -250,21 +273,12 @@ func (k *Keeper) switchIP(why string, exclude map[string]bool) {
 	k.reconnect(g, "hosts-switched")
 }
 
-// recordHistory 在每轮检查后采样一次，供 App 画 24 小时图表。
-func (k *Keeper) recordHistory() {
+// recordHistory 用本轮已经取到的状态采样一次，供 App 画 24 小时图表；不再重复执行 dumpsys。
+func (k *Keeper) recordHistory(g GcmState, sam SamsungGms) {
 	if k.hist == nil {
 		return
 	}
-	g, err := k.sh.dump()
-	if err != nil {
-		return
-	}
-	sa, _ := k.sh.samsungGms()
-	gmsOK := true
-	if sa.Limit && sa.GmsUid > 0 {
-		gmsOK = uidCanConnect(sa.GmsUid)
-	}
-	k.hist.record(g, sa, gmsOK)
+	k.hist.record(g, sam, sam.GmsOK)
 }
 
 func lockSingle(dir string) (*os.File, error) {
@@ -306,18 +320,23 @@ func daemon(cfg Config) error {
 		return err
 	}
 	k.st.Wakeable = wt.Wakeable
+	k.st.SamsungPresent = isSamsung()
 	k.log("启动 v%s pid=%d 周期=%s 唤醒定时器=%v", version, os.Getpid(), cfg.Interval, wt.Wakeable)
+	wakeWarned := false
 	lastZone := time.Now()
 	for {
-		acquireWakeLock(90 * time.Second)
+		k.st.WakeLock = acquireWakeLock(90 * time.Second)
+		if !k.st.WakeLock && !wakeWarned {
+			wakeWarned = true
+			k.log("WARN 无法持有 wakelock，休眠时的检查可能被打断")
+		}
 		if time.Since(lastZone) > time.Hour {
 			k.sh.loc, lastZone = localZone(), time.Now()
 		}
 		if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
 			k.st.LastCheck = "disabled"
-		} else {
-			k.cycle()
-			k.recordHistory()
+		} else if g, sam, ok := k.cycle(); ok {
+			k.recordHistory(g, sam)
 		}
 		k.saveStatus()
 		releaseWakeLock()
@@ -356,13 +375,15 @@ func main() {
 		}
 	case "samsung":
 		k := &Keeper{cfg: cfg, sh: &Shell{loc: localZone()}, drops: map[string][]time.Time{}}
-		sa, e := k.sh.samsungGms()
-		err = e
-		fmt.Printf("present=%v limit=%v charging=%v gms_uid=%d uids=%v gms_can_connect=%v\n",
-			sa.Present, sa.Limit, sa.Charging, sa.GmsUid, sa.Uids, sa.GmsUid > 0 && uidCanConnect(sa.GmsUid))
+		var sa SamsungGms
 		if len(os.Args) > 2 && os.Args[2] == "fix" {
-			fmt.Println("fixed:", k.fixSamsung())
+			sa = k.fixSamsung()
+			fmt.Println("fixed:", sa.GmsOK)
+		} else {
+			sa = samsungState()
 		}
+		fmt.Printf("present=%v limit=%v charging=%v gms_uid=%d uids=%v gms_can_connect=%v\n",
+			sa.Present, sa.Limit, sa.Charging, sa.GmsUid, sa.Uids, sa.GmsOK)
 	case "snapshot":
 		b, _ := json.Marshal(snapshot(cfg))
 		fmt.Println(string(b))
