@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.7.1"
+const version = "0.7.2"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -309,7 +309,7 @@ func (k *Keeper) recordHistory(g GcmState, sam SamsungGms) {
 func (k *Keeper) reloadConfig() {
 	fc, ok := loadFileConfig(k.cfg.Dir)
 	k.fc = fc
-	k.st.NightCalibrated = len(fc.nightKeys()) > 0
+	k.st.NightCalibrated = len(fc.NightKeys) > 0 || isSamsung()
 	k.st.PowerSave = powerSaveMode()
 	if !ok && !k.cfgWarned {
 		k.cfgWarned = true
@@ -440,7 +440,7 @@ func daemon(cfg Config) error {
 			if idle < next {
 				next = idle
 			}
-		case k.fc.NightAutoEnabled && nightPowerSave(k.fc.nightKeys()):
+		case k.fc.NightAutoEnabled && nightPowerSave(k.fc.NightKeys, now):
 			k.enterQuiet("night-power-save", "")
 			// 这个原因没有可算的结束时刻（亮屏才解除），所以按常规周期轮询，保证解除后 3 分钟内恢复检查；
 			// 免检测轮只读一个设置项、不取 wakelock，代价可忽略。

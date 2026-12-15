@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -73,6 +74,40 @@ func TestBackoffInterval(t *testing.T) {
 	}
 	if got := backoffInterval(base, max, -1); got != base {
 		t.Fatalf("负 level 应返回 base，得到 %v", got)
+	}
+}
+
+func TestNightWindow(t *testing.T) {
+	if s, e, ok := nightWindow(0, 2, 7, 0); !ok || s != 2 || e != 7*60 {
+		t.Fatalf("0:02–7:00 = %d %d %v", s, e, ok)
+	}
+	if s, e, ok := nightWindow(17, 0, 7, 3); !ok || s != 17*60 || e != 7*60+3 {
+		t.Fatalf("跨零点窗口 = %d %d %v", s, e, ok)
+	}
+	for _, c := range [][4]int{{24, 0, 7, 0}, {0, 60, 7, 0}, {0, 0, 24, 0}, {0, 0, 7, 60}, {-1, 0, 7, 0}} {
+		if _, _, ok := nightWindow(c[0], c[1], c[2], c[3]); ok {
+			t.Fatalf("%v 越界应无效", c)
+		}
+	}
+	if _, _, ok := nightWindow(0, 0, 0, 0); ok {
+		t.Fatal("起止相等应无效")
+	}
+}
+
+func TestParseOptStandbyPrefs(t *testing.T) {
+	body := `<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="PREF_KEY_IN_SLEEP_STANDBY_OPTIMIZATION_PERIOD" value="%s" />
+    <int name="PREF_KEY_SLEEP_STANDBY_OPTIMIZATION_MODE" value="1" />
+</map>`
+	if !parseOptStandbyPrefs([]byte(fmt.Sprintf(body, "true"))) {
+		t.Fatal("true 应判定为生效")
+	}
+	if parseOptStandbyPrefs([]byte(fmt.Sprintf(body, "false"))) {
+		t.Fatal("false 不应判定为生效")
+	}
+	if parseOptStandbyPrefs([]byte("<map></map>")) || parseOptStandbyPrefs([]byte("not xml")) {
+		t.Fatal("缺少标志或非法 XML 不应判定为生效")
 	}
 }
 

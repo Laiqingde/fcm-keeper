@@ -6,17 +6,12 @@ import (
 )
 
 // NightKey 描述一个代表「夜间省电」的系统设置项：命名空间 + 键 + 命中值。
-// 三星没有公开这个功能的键名，标定后填入 builtInNightKeys，也可用 config.json 覆盖。
+// config.json 的 night_keys 非空时完全取代内置的三星识别规则（见 nightPowerSave）。
 type NightKey struct {
 	NS  string `json:"ns"`
 	Key string `json:"key"`
 	On  string `json:"on"`
 }
-
-// builtInNightKeys 是标定后填入的默认识别依据；为空表示尚未标定，自动识别不可用。
-// 三星「智能管理器 → 电池优化 → 睡眠待机优化」：优化真正生效时为 1。设备静止一段时间后才置位，
-// 时段内亮屏解锁会临时解除，窗口结束后也要等亮屏才清零，所以它反映的是「此刻是否在省电」而非时间窗口。
-var builtInNightKeys = []NightKey{{NS: "secure", Key: "restart_nap_after_start", On: "1"}}
 
 const (
 	defaultQuietStart  = "23:00"
@@ -89,14 +84,6 @@ func loadFileConfig(dir string) (FileConfig, bool) {
 		return defaultFileConfig(), false
 	}
 	return c.normalize(), true
-}
-
-// nightKeys 返回当前生效的夜间省电识别依据，config.json 优先于内置列表。
-func (c FileConfig) nightKeys() []NightKey {
-	if len(c.NightKeys) > 0 {
-		return c.NightKeys
-	}
-	return builtInNightKeys
 }
 
 // quietMinutes 返回免检测时段的起止分钟数，以及时间是否合法。

@@ -29,7 +29,7 @@ func TestLoadFileConfigValid(t *testing.T) {
 	if c.BackoffEnabled || c.BackoffMaxMin != 30 || c.IdlePollMin != 15 {
 		t.Fatalf("退避配置错误: %+v", c)
 	}
-	keys := c.nightKeys()
+	keys := c.NightKeys
 	if len(keys) != 1 || keys[0].NS != "global" || keys[0].Key != "sem_night" || keys[0].On != "1" {
 		t.Fatalf("夜间省电识别依据错误: %+v", keys)
 	}
@@ -63,10 +63,6 @@ func TestLoadFileConfigFallback(t *testing.T) {
 }
 
 func TestNightKeys(t *testing.T) {
-	// 未配置时用内置列表（标定前为空）
-	if got := len(FileConfig{}.nightKeys()); got != len(builtInNightKeys) {
-		t.Fatalf("应回退内置列表，得到 %d 项", got)
-	}
 	c := FileConfig{NightKeys: []NightKey{
 		{NS: "bad", Key: "k", On: "1"},
 		{NS: "global", Key: "", On: "1"},

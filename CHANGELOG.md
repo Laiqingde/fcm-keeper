@@ -2,9 +2,28 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。App 和守护程序各自有版本号：App 的 APK 里内置了对应版本的守护程序。
 
+## [App 0.6.1 / 守护程序 0.7.2] — 2026-12-15
+
+修正 0.6.0 的夜间省电标定错误：上一版把 `secure/restart_nap_after_start` 当成了夜间省电标志，实际它只是 SystemUI 记录的 Doze（熄屏/AOD）状态——设备熄屏走 Doze 时置 1、亮屏清零，白天静止同样会置 1；而且 SystemUI 若在 `sys.boot_completed=1` 前启动，其 `DreamMonitor` 会直接跳过监听，重启后该标志根本不会再更新。
+
+### 守护程序（`daemon/`）
+- 夜间省电改为读取三星「智能管理器」的私有偏好文件 `shared_prefs/opt_standby.xml`（`com.samsung.android.sm_cn`，兼容 `com.samsung.android.sm`）里的 `PREF_KEY_IN_SLEEP_STANDBY_OPTIMIZATION_PERIOD`：三星「睡眠待机优化」在 `ibs_*` 时段窗口内且未充电时启动优化会置为 `true`，结束恢复时置回 `false`；同时要求当前时间仍落在 `global` 的 `ibs_*` 窗口内（起止相等或越界视为无效），防止残留状态。
+- `config.json` 的 `night_keys` 语义不变：非空时仍按「任一命中」判定，并完全取代内置规则。
+- 免检测期间仍按常规 3 分钟轮询（0.7.1 已改）：优化结束或过了窗口后 3 分钟内恢复检查。
+
+### App
+- versionCode 9 / versionName 0.6.1。
+
+### 验证
+- 真机（SM-S9210，Android 16）：确认 `restart_nap_after_start` 与 Doze 同步，且本次开机后因 SystemUI 早于 boot_completed 启动一直保持 0；充电时三星会直接跳过睡眠待机优化启动，窗口开始时间已过时也不会当天触发。
+- 真机正向路径已验证：临时窗口 10:15–10:32，未充电锁屏静置，10:15:03 `opt_standby.xml` 的 `PREF_KEY_IN_SLEEP_STANDBY_OPTIMIZATION_PERIOD` 置为 `true`；10:16:28 `events.log` 记录 `进入免检测（night-power-save）`；`status.json` 为 `quiet=true`、`quiet_reason=night-power-save`、`wakelock=false`，`checks` 停在 5，进入后仍保持 3 分钟轮询间隔。14:10–15:00 窗口再次复验进入（14:15:24）。
+- 退出与恢复已验证：手动关闭睡眠待机优化并把时间改回 0:00–7:00 后，`ibs_*` 恢复 `0:00–7:00`、`PREF_KEY_IN_SLEEP_STANDBY_OPTIMIZATION_PERIOD=false`，守护程序恢复 `quiet=false`，`last_check` 回到正常检查，`checks` 正常增长。
+
 ## [App 0.6.0 / 守护程序 0.7.1] — 2026-12-15
 
 标定「夜间省电」的识别依据，并修掉两处遗留问题。App 的 Kotlin 代码没有改动，只是 APK 里内置的守护程序和启动脚本换新。
+
+> 注：本节的夜间省电标定有误（该标志只反映设备静止，不反映时段），已在 0.6.1 修正。
 
 ### 守护程序（`daemon/`）
 - 自动识别夜间省电的识别依据已标定：三星「智能管理器 → 电池优化 → 睡眠待机优化」真正生效时，`secure/restart_nap_after_start` 为 `1`。这个标志在设备静止一段时间后才置位，时段内亮屏解锁会临时解除，窗口结束后要等亮屏才清零，所以它反映的是「此刻是否在省电」而不是时间窗口。普通省电模式（`low_power`）仍然只展示、不触发免检测。
