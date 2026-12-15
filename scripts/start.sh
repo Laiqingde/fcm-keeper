@@ -9,10 +9,18 @@ mkdir -p $D
 if [ -f $D/supervisor.pid ] && kill -0 "$(cat $D/supervisor.pid)" 2>/dev/null; then
   echo "已在运行 supervisor=$(cat $D/supervisor.pid)"; exit 0
 fi
-setsid sh -c 'echo $$ > /data/adb/fcm-keeper/supervisor.pid
+setsid sh -c 'D=/data/adb/fcm-keeper
+  echo $$ > $D/supervisor.pid
+  # daemon.out 超过 1MB 时把最后 64KB 存到 .1，再原地清空：守护进程以追加方式写入，句柄不变
+  (while kill -0 $$ 2>/dev/null; do
+    sleep 300
+    [ -f $D/daemon.out ] || continue
+    [ "$(wc -c < $D/daemon.out)" -gt 1048576 ] || continue
+    tail -c 65536 $D/daemon.out > $D/daemon.out.1 && : > $D/daemon.out
+  done) &
   while true; do
-    echo "$(date +%F_%T) supervisor start" >> /data/adb/fcm-keeper/daemon.out
-    /data/adb/fcm-keeper/fcm-keeper-run daemon >> /data/adb/fcm-keeper/daemon.out 2>&1
+    echo "$(date +%F_%T) supervisor start" >> $D/daemon.out
+    $D/fcm-keeper-run daemon >> $D/daemon.out 2>&1
     sleep 10
   done' </dev/null >/dev/null 2>&1 &
 sleep 2
