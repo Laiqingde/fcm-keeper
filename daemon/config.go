@@ -14,7 +14,9 @@ type NightKey struct {
 }
 
 // builtInNightKeys 是标定后填入的默认识别依据；为空表示尚未标定，自动识别不可用。
-var builtInNightKeys []NightKey
+// 三星「智能管理器 → 电池优化 → 睡眠待机优化」：优化真正生效时为 1。设备静止一段时间后才置位，
+// 时段内亮屏解锁会临时解除，窗口结束后也要等亮屏才清零，所以它反映的是「此刻是否在省电」而非时间窗口。
+var builtInNightKeys = []NightKey{{NS: "secure", Key: "restart_nap_after_start", On: "1"}}
 
 const (
 	defaultQuietStart  = "23:00"

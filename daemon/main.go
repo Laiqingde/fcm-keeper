@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.7.0"
+const version = "0.7.1"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -442,7 +442,9 @@ func daemon(cfg Config) error {
 			}
 		case k.fc.NightAutoEnabled && nightPowerSave(k.fc.nightKeys()):
 			k.enterQuiet("night-power-save", "")
-			next = idle
+			// 这个原因没有可算的结束时刻（亮屏才解除），所以按常规周期轮询，保证解除后 3 分钟内恢复检查；
+			// 免检测轮只读一个设置项、不取 wakelock，代价可忽略。
+			next = k.cfg.Interval
 		default:
 			k.quietLogged = ""
 			k.st.Quiet, k.st.QuietReason, k.st.QuietUntil = false, "", ""

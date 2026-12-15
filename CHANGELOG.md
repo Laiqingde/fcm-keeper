@@ -2,6 +2,26 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。App 和守护程序各自有版本号：App 的 APK 里内置了对应版本的守护程序。
 
+## [App 0.6.0 / 守护程序 0.7.1] — 2026-12-15
+
+标定「夜间省电」的识别依据，并修掉两处遗留问题。App 的 Kotlin 代码没有改动，只是 APK 里内置的守护程序和启动脚本换新。
+
+### 守护程序（`daemon/`）
+- 自动识别夜间省电的识别依据已标定：三星「智能管理器 → 电池优化 → 睡眠待机优化」真正生效时，`secure/restart_nap_after_start` 为 `1`。这个标志在设备静止一段时间后才置位，时段内亮屏解锁会临时解除，窗口结束后要等亮屏才清零，所以它反映的是「此刻是否在省电」而不是时间窗口。普通省电模式（`low_power`）仍然只展示、不触发免检测。
+- 夜间省电免检测期间改按常规 3 分钟轮询（原先是 `idle_poll_min` 的 30 分钟）：这个原因没有可算的结束时刻，30 分钟轮询会让守护程序在优化解除后最多再睡半小时。免检测轮只读一个设置项、不取 wakelock，代价可忽略。
+- 手动免检测时段不变：仍按「剩余时长与 `idle_poll_min` 的较小值」在结束时刻准点恢复。
+
+### 脚本与构建
+- `scripts/start.sh`：`daemon.out` 增加轮转。超过 1MB 时把最后 64KB 存为 `daemon.out.1` 再原地清空，守护进程以追加方式写入，句柄不变；轮转循环每 5 分钟检查一次，随 supervisor 一起退出。
+- `build.sh`：`go build` 加 `-buildvcs=false`，避免在 WSL root 或没有 git 的环境里因 `error obtaining VCS status` 构建失败。
+- 构建前置条件改为 Go 1.26+：`go.mod` 里的 `go 1.26.0` 是 `golang.org/x/sys v0.49.0` 的要求，降到 1.22 会被 `go mod tidy` 改回。
+
+### App
+- versionCode 8 / versionName 0.6.0。
+
+### 验证
+- 真机（SM-S9210，Android 16）：标志为 `1` 时进入免检测，`quiet_reason=night-power-save`、`interval_min=3`、`wakelock=false`；亮屏后标志掉回 `0`，29 秒内恢复完整检查。
+
 ## [App 0.5.0 / 守护程序 0.7.0] — 2026-12-14
 
 新增检测节奏控制：免检测时段、夜间省电识别、联网受限退避。
