@@ -122,7 +122,7 @@ su -c rm -rf /data/adb/fcm-keeper
 
 ## 从源码构建
 
-需要 Go 1.22+、JDK 17、Android SDK（API 34）。
+需要 Go 1.26+（依赖 `golang.org/x/sys v0.49.0` 的要求）、JDK 17、Android SDK（API 34）。
 
 ```sh
 echo "sdk.dir=/path/to/android-sdk" > app/local.properties
