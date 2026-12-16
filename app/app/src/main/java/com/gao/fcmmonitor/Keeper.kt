@@ -34,13 +34,20 @@ object Keeper {
 
     fun hasRoot(): Boolean = su("id -u", 10).let { it.code == 0 && it.out.lines().lastOrNull() == "0" }
 
-    /** 返回监控快照；root 不可用或守护程序未安装时返回 null 和原因。 */
-    fun snapshot(): Pair<JSONObject?, String> {
-        val r = su("$BIN snapshot")
+    private fun parseJson(r: Result): Pair<JSONObject?, String> {
         if (r.code != 0) return null to r.out.ifEmpty { "退出码 ${r.code}" }
         val line = r.out.lines().lastOrNull { it.startsWith("{") } ?: return null to "输出不是 JSON"
         return try { JSONObject(line) to "" } catch (e: Exception) { null to "JSON 解析失败" }
     }
+
+    /** 完整快照（含历史、端口规则、事件）；root 不可用或守护程序未安装时返回 null 和原因。 */
+    fun snapshot(): Pair<JSONObject?, String> = parseJson(su("$BIN snapshot"))
+
+    /** 轻量快照：只含首页状态字段，跳过历史大数组与 iptables 计数。 */
+    fun snapshotLight(): Pair<JSONObject?, String> = parseJson(su("$BIN snapshot light"))
+
+    /** 24 小时历史（图表用），按需单独获取。 */
+    fun history(): Pair<JSONObject?, String> = parseJson(su("$BIN history"))
 
     private val ASSETS = listOf("fcm-keeper", "start.sh", "stop.sh")
 

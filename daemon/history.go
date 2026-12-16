@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"os"
 	"strings"
@@ -157,6 +158,34 @@ func b2i(b bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+// pushes 只读取推送记录并限制条数，轻量快照无需构造 samples/closes 等数组。
+func (h *History) pushes(window time.Duration, max int) []SnapPush {
+	since := time.Now().Add(-window).Unix()
+	f, err := os.Open(h.path)
+	if err != nil {
+		return []SnapPush{}
+	}
+	defer f.Close()
+	var out []SnapPush
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	for sc.Scan() {
+		b := sc.Bytes()
+		if !bytes.Contains(b, []byte(`"k":"p"`)) {
+			continue
+		}
+		var r HistRec
+		if json.Unmarshal(b, &r) != nil || r.K != "p" || r.T < since {
+			continue
+		}
+		out = append(out, SnapPush{ID: r.I, T: r.T, Pkg: r.P, DelayS: r.D, Dropped: r.X})
+	}
+	if len(out) > max {
+		out = out[len(out)-max:]
+	}
+	return out
 }
 
 func (h *History) snapshot(window time.Duration) SnapHistory {

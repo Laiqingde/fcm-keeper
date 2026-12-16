@@ -103,7 +103,12 @@ abstract class TimeChart(ctx: Context, protected val pal: Palette) : View(ctx) {
 /** 推送延迟散点图：纵轴开方刻度（让 0~5 秒和几分钟都看得清），超过 60 秒的点用警示红。 */
 class DelayChart(ctx: Context, pal: Palette, private val nameOf: (String) -> String) : TimeChart(ctx, pal) {
     var points: List<PushPt> = emptyList()
-        set(v) { field = v; invalidate() }
+        set(v) {
+            field = v
+            // 刷新后在新数据里重新定位选中点；点已被移出窗口时才清空高亮
+            picked = picked?.let { old -> v.firstOrNull { it.t == old.t && it.pkg == old.pkg } }
+            invalidate()
+        }
     private var picked: PushPt? = null
 
     private val dot = Paint(Paint.ANTI_ALIAS_FLAG)

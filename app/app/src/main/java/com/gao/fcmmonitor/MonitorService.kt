@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -15,19 +17,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 常驻通知 + 自动启动：取得 root 后发现守护进程没运行就拉起它。保活本身由守护进程负责。 */
 class MonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var installedThisRun = false
+    private val screenEvents = Channel<Unit>(Channel.CONFLATED)
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            screenEvents.trySend(Unit)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, filter)
+        }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "FCM 状态", NotificationManager.IMPORTANCE_LOW)
@@ -44,6 +63,7 @@ class MonitorService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        unregisterReceiver(screenReceiver)
         scope.cancel()
         super.onDestroy()
     }
@@ -52,22 +72,25 @@ class MonitorService : Service() {
         val pm = getSystemService(PowerManager::class.java)
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         while (scope.isActive) {
-            // 熄屏时不查询：通知没人看，也避免无谓耗电
-            if (pm.isInteractive) {
-                var (snap, err) = Keeper.snapshot()
-                val auto = prefs.getBoolean(KEY_AUTOSTART, true)
-                val stoppedByUser = prefs.getBoolean(KEY_USER_STOPPED, false)
-                // 首次拿到 root 时无条件走一次安装：内置版本与运行版本不同会自动替换（App 升级即守护程序升级）
-                val needInstall = !installedThisRun || snap?.optBoolean("daemon_running") != true
-                if (auto && !stoppedByUser && needInstall && Keeper.hasRoot()) {
-                    installedThisRun = true
-                    Keeper.start(this@MonitorService)
-                    delay(3000)
-                    Keeper.snapshot().let { snap = it.first; err = it.second }
-                }
-                nm.notify(NOTIF_ID, build(summarize(snap, err)))
+            // 熄屏时不查询也不定时唤醒：等待亮屏/熄屏广播
+            if (!pm.isInteractive) {
+                screenEvents.receive()
+                continue
             }
-            delay(60_000)
+            var (snap, err) = Keeper.snapshotLight()
+            val auto = prefs.getBoolean(KEY_AUTOSTART, true)
+            val stoppedByUser = prefs.getBoolean(KEY_USER_STOPPED, false)
+            // 首次拿到 root 时无条件走一次安装：内置版本与运行版本不同会自动替换（App 升级即守护程序升级）
+            val needInstall = !installedThisRun || snap?.optBoolean("daemon_running") != true
+            if (auto && !stoppedByUser && needInstall && Keeper.hasRoot()) {
+                installedThisRun = true
+                Keeper.start(this@MonitorService)
+                delay(3000)
+                Keeper.snapshotLight().let { snap = it.first; err = it.second }
+            }
+            nm.notify(NOTIF_ID, build(summarize(snap, err)))
+            // 亮屏期间每分钟刷新一次；熄屏事件会提前结束等待
+            withTimeoutOrNull(60_000) { screenEvents.receive() }
         }
     }
 

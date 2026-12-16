@@ -12,17 +12,17 @@ import (
 
 // Snapshot 是给监控 App 用的一次性汇总，由 `fcm-keeper snapshot` 输出为 JSON。
 type Snapshot struct {
-	Time          int64       `json:"time"`
-	DaemonRunning bool        `json:"daemon_running"`
-	DaemonPid     int         `json:"daemon_pid"`
-	Disabled      bool        `json:"disabled"`
-	Status        *Status     `json:"status,omitempty"`
-	Gcm           SnapGcm     `json:"gcm"`
-	Samsung       SnapSam     `json:"samsung"`
-	FwRules       int         `json:"fw_rules"`
-	Pushes        []SnapPush  `json:"pushes"`
-	Events        []string    `json:"events"`
-	History       SnapHistory `json:"history"`
+	Time          int64        `json:"time"`
+	DaemonRunning bool         `json:"daemon_running"`
+	DaemonPid     int          `json:"daemon_pid"`
+	Disabled      bool         `json:"disabled"`
+	Status        *Status      `json:"status,omitempty"`
+	Gcm           SnapGcm      `json:"gcm"`
+	Samsung       SnapSam      `json:"samsung"`
+	FwRules       int          `json:"fw_rules,omitempty"`
+	Pushes        []SnapPush   `json:"pushes"`
+	Events        []string     `json:"events,omitempty"`
+	History       *SnapHistory `json:"history,omitempty"`
 }
 
 type SnapGcm struct {
@@ -119,10 +119,10 @@ func countFwRules() int {
 	return n
 }
 
-// snapshot 只读守护程序写好的文件，不执行 dumpsys / su 探测：客户端在 dump 期间被冻结
+// snapshotBase 只读守护程序写好的文件，不执行 dumpsys / su 探测：客户端在 dump 期间被冻结
 // （熄屏休眠）时，system_server 会卡在写管道上，可能被 Watchdog 判定主线程卡死并重启。
-func snapshot(cfg Config) Snapshot {
-	s := Snapshot{Time: time.Now().Unix(), Pushes: []SnapPush{}, Events: tailLines(cfg.Dir+"/events.log", 30)}
+func snapshotBase(cfg Config) Snapshot {
+	s := Snapshot{Time: time.Now().Unix(), Pushes: []SnapPush{}}
 	s.DaemonPid, s.DaemonRunning = daemonPid(cfg.Dir)
 	if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
 		s.Disabled = true
@@ -145,22 +145,23 @@ func snapshot(cfg Config) Snapshot {
 		sa := samsungState()
 		s.Samsung = SnapSam{Present: sa.Present, Limit: sa.Limit, Charging: sa.Charging, GmsCanConn: sa.GmsOK}
 	}
-	s.FwRules = countFwRules()
-	s.History = (&History{path: cfg.Dir + "/history.jsonl"}).snapshot(24 * time.Hour)
 	// 推送列表来自历史文件（守护程序每轮检查时落盘），不再现场 dumpsys；
 	// 最多带 40 条，够首页和通知判断「最近是否延迟」。
-	for _, p := range s.History.Pushes {
-		if len(p) < 4 {
-			continue
-		}
-		t, _ := p[0].(int64)
-		pkg, _ := p[1].(string)
-		d, _ := p[2].(float64)
-		x, _ := p[3].(bool)
-		s.Pushes = append(s.Pushes, SnapPush{T: t, Pkg: pkg, DelayS: d, Dropped: x})
-	}
-	if len(s.Pushes) > 40 {
-		s.Pushes = s.Pushes[len(s.Pushes)-40:]
-	}
+	s.Pushes = (&History{path: cfg.Dir + "/history.jsonl"}).pushes(24*time.Hour, 40)
 	return s
+}
+
+// snapshot 是完整快照：包含端口规则、事件和 24 小时历史，供详情页/手动刷新按需调用。
+func snapshot(cfg Config) Snapshot {
+	s := snapshotBase(cfg)
+	s.FwRules = countFwRules()
+	s.Events = tailLines(cfg.Dir+"/events.log", 30)
+	h := (&History{path: cfg.Dir + "/history.jsonl"}).snapshot(24 * time.Hour)
+	s.History = &h
+	return s
+}
+
+// snapshotLight 只含首页状态所需字段，跳过 iptables 计数、事件日志与历史大数组。
+func snapshotLight(cfg Config) Snapshot {
+	return snapshotBase(cfg)
 }

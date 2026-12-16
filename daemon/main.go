@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.7.3"
+const version = "0.7.4"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -525,7 +525,16 @@ func main() {
 		fmt.Printf("present=%v limit=%v charging=%v gms_uid=%d uids=%v gms_can_connect=%v self_can_connect=%v\n",
 			sa.Present, sa.Limit, sa.Charging, sa.GmsUid, sa.Uids, sa.GmsOK, sa.SelfOK)
 	case "snapshot":
-		b, _ := json.Marshal(snapshot(cfg))
+		if len(os.Args) > 2 && os.Args[2] == "light" {
+			b, _ := json.Marshal(snapshotLight(cfg))
+			fmt.Println(string(b))
+		} else {
+			b, _ := json.Marshal(snapshot(cfg))
+			fmt.Println(string(b))
+		}
+	case "history":
+		h := (&History{path: cfg.Dir + "/history.jsonl"}).snapshot(24 * time.Hour)
+		b, _ := json.Marshal(h)
 		fmt.Println(string(b))
 	case "fw-ensure":
 		n, e := ensureFirewall()
@@ -538,7 +547,7 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	default:
-		err = fmt.Errorf("用法: fcm-keeper [daemon|once|status|snapshot|probe|samsung [fix]|fw-ensure|fw-clear|hosts-clear|version]")
+		err = fmt.Errorf("用法: fcm-keeper [daemon|once|status|snapshot [light]|history|probe|samsung [fix]|fw-ensure|fw-clear|hosts-clear|version]")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fcm-keeper:", err)

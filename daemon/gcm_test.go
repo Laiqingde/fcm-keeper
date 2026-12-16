@@ -174,4 +174,10 @@ func TestHistory(t *testing.T) {
 	if n := len(h2.snapshot(24 * time.Hour).Pushes); n != 1 {
 		t.Fatalf("重开后重复记录: %d", n)
 	}
+	if ps := h2.pushes(24*time.Hour, 10); len(ps) != 1 || ps[0].Pkg != "com.tencent.mm" || ps[0].T != ts.Unix() {
+		t.Fatalf("轻量推送记录错误: %+v", ps)
+	}
+	if n := len(h2.pushes(5*time.Minute, 10)); n != 0 {
+		t.Fatalf("时间窗口过滤失效: %d", n)
+	}
 }
