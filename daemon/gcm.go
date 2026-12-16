@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -103,10 +104,26 @@ type Shell struct {
 	loc *time.Location
 }
 
+// cmdTimeout 是外部命令的硬超时。system_server 的 dump 会一直写管道直到客户端读走，
+// 客户端被冻结（熄屏休眠）时它会卡在 write 上；超时杀掉客户端能让它收到 EPIPE 并及早
+// 释放内部的锁，避免拖住主线程被 Watchdog 判定卡死。
+const cmdTimeout = 10 * time.Second
+
 func run(name string, args ...string) (string, error) {
-	cmd := exec.Command(name, args...)
+	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
+	defer cancel()
+	return runCtx(ctx, name, args...)
+}
+
+func runCtx(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = []string{"PATH=/system/bin:/system/xbin:/vendor/bin"}
+	cmd.WaitDelay = 2 * time.Second
+	setProcAttr(cmd)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("%s 超时（%v）", name, cmdTimeout)
+	}
 	return string(out), err
 }
 

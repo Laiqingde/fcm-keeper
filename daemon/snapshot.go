@@ -119,8 +119,9 @@ func countFwRules() int {
 	return n
 }
 
+// snapshot 只读守护程序写好的文件，不执行 dumpsys / su 探测：客户端在 dump 期间被冻结
+// （熄屏休眠）时，system_server 会卡在写管道上，可能被 Watchdog 判定主线程卡死并重启。
 func snapshot(cfg Config) Snapshot {
-	sh := &Shell{loc: localZone()}
 	s := Snapshot{Time: time.Now().Unix(), Pushes: []SnapPush{}, Events: tailLines(cfg.Dir+"/events.log", 30)}
 	s.DaemonPid, s.DaemonRunning = daemonPid(cfg.Dir)
 	if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
@@ -130,32 +131,36 @@ func snapshot(cfg Config) Snapshot {
 		var st Status
 		if json.Unmarshal(b, &st) == nil {
 			s.Status = &st
-		}
-	}
-	if g, err := sh.dump(); err != nil {
-		s.Gcm.Error = err.Error()
-	} else {
-		s.Gcm = SnapGcm{OK: true, Connected: g.Connected, Host: g.Host, IP: g.IP, Port: g.Port, Network: g.InUse, VPN: g.VPN}
-		for _, e := range g.Events {
-			switch {
-			case e.Msg == "Connected":
-				s.Gcm.ConnectedAt = e.T.Unix()
-			case strings.HasPrefix(e.Msg, "Close "):
-				s.Gcm.LastClose = e.T.Format("15:04:05") + " " + e.Msg
+			s.Gcm = SnapGcm{OK: true, Connected: st.Connected, Host: st.Host, IP: st.IP, Port: st.Port,
+				Network: st.Network, VPN: st.VPN, ConnectedAt: st.ConnectedAt, LastClose: st.LastClose}
+			if !st.LastServerRx.IsZero() {
+				s.Gcm.LastServerRx = st.LastServerRx.Unix()
 			}
+			s.Samsung = SnapSam{Present: st.SamsungPresent, Limit: st.SamsungLimit,
+				Charging: st.SamsungCharging, GmsCanConn: st.SamsungGmsOK}
 		}
-		if t := g.lastServerData(); !t.IsZero() {
-			s.Gcm.LastServerRx = t.Unix()
-		}
-		s.Pushes = pushesFrom(g.Events, 40)
 	}
-	if sa, err := sh.samsungGms(); err == nil && sa.Present {
-		s.Samsung = SnapSam{Present: true, Limit: sa.Limit, Charging: sa.Charging}
-		if sa.GmsUid > 0 {
-			s.Samsung.GmsCanConn = uidCanConnect(sa.GmsUid)
-		}
+	if s.Status == nil {
+		s.Gcm.Error = "守护程序尚未写入状态"
+		sa := samsungState()
+		s.Samsung = SnapSam{Present: sa.Present, Limit: sa.Limit, Charging: sa.Charging, GmsCanConn: sa.GmsOK}
 	}
 	s.FwRules = countFwRules()
 	s.History = (&History{path: cfg.Dir + "/history.jsonl"}).snapshot(24 * time.Hour)
+	// 推送列表来自历史文件（守护程序每轮检查时落盘），不再现场 dumpsys；
+	// 最多带 40 条，够首页和通知判断「最近是否延迟」。
+	for _, p := range s.History.Pushes {
+		if len(p) < 4 {
+			continue
+		}
+		t, _ := p[0].(int64)
+		pkg, _ := p[1].(string)
+		d, _ := p[2].(float64)
+		x, _ := p[3].(bool)
+		s.Pushes = append(s.Pushes, SnapPush{T: t, Pkg: pkg, DelayS: d, Dropped: x})
+	}
+	if len(s.Pushes) > 40 {
+		s.Pushes = s.Pushes[len(s.Pushes)-40:]
+	}
 	return s
 }

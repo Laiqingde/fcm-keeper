@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -76,40 +77,45 @@ func TestRenderHosts(t *testing.T) {
 	}
 }
 
-func TestParseGmsAlarm(t *testing.T) {
-	out := `  <GmsAlarmManager>
-  isChinaMode:true
-  isHongKongMode:false
-  mGmsPkgUid:10282
-  mVendingUid:10259
-  mConfigupdaterUid:10257
-  mGoogleCalendarUid:10359
-  MultiUidList: 15010282
-  MultiUidList: 15010257
-  MultiUidList: 15010359
-  mUserEnable:true
-  mGoogleNetWork:false
-  isGmsNetWorkLimt:true
-  mScreenOn:false
-  isCharging:false
-  <OtherSection>
-  mGmsPkgUid:999
+func TestParsePackageUids(t *testing.T) {
+	out := `package:com.google.android.gms uid:10282
+package:com.android.chrome uid:10123
+package:com.google.android.configupdater uid:10257
+package:com.google.android.calendar
 `
-	s := parseGmsAlarm(out)
-	if !s.Present || !s.Limit || s.Charging || s.GmsUid != 10282 {
-		t.Fatalf("解析错误: %+v", s)
+	m := parsePackageUids(out)
+	gms, uids := uidsFrom(m)
+	if gms != 10282 {
+		t.Fatalf("gms uid=%d", gms)
 	}
-	want := []int{10282, 10257, 10359, 15010282, 15010257, 15010359}
-	if len(s.Uids) != len(want) {
-		t.Fatalf("uids=%v want %v", s.Uids, want)
+	want := []int{10282, 10257}
+	if len(uids) != len(want) {
+		t.Fatalf("uids=%v want %v", uids, want)
 	}
 	for i := range want {
-		if s.Uids[i] != want[i] {
-			t.Fatalf("uids=%v want %v", s.Uids, want)
+		if uids[i] != want[i] {
+			t.Fatalf("uids=%v want %v", uids, want)
 		}
 	}
-	if parseGmsAlarm("nothing").Present {
-		t.Fatal("无该段时 Present 应为 false")
+	if gms, uids := uidsFrom(parsePackageUids("nothing")); gms != 0 || len(uids) != 0 {
+		t.Fatal("无匹配时应为空")
+	}
+}
+
+func TestChargingFrom(t *testing.T) {
+	p := t.TempDir() + "/status"
+	if err := os.WriteFile(p, []byte("Charging\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if !chargingFrom(p) {
+		t.Fatal("Charging 应判定为充电")
+	}
+	os.WriteFile(p, []byte("Discharging"), 0644)
+	if chargingFrom(p) {
+		t.Fatal("Discharging 不应判定为充电")
+	}
+	if chargingFrom(t.TempDir() + "/missing") {
+		t.Fatal("文件不存在时应为 false")
 	}
 }
 

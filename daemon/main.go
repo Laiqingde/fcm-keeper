@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.5.0"
+const version = "0.7.3"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -58,17 +58,40 @@ type Status struct {
 	SamsungLimit    bool      `json:"samsung_limit"`
 	SamsungCharging bool      `json:"samsung_charging"`
 	SamsungUnblocks int       `json:"samsung_unblocks"`
+	SamsungPresent  bool      `json:"samsung_present"`
+	SamsungGmsOK    bool      `json:"samsung_gms_can_connect"`
+	SamsungSelfOK   bool      `json:"samsung_self_can_connect"`
+	Quiet           bool      `json:"quiet"`
+	QuietReason     string    `json:"quiet_reason,omitempty"`
+	QuietUntil      string    `json:"quiet_until,omitempty"`
+	NightCalibrated bool      `json:"night_calibrated"`
+	PowerSave       bool      `json:"power_save"`
+	BackoffLevel    int       `json:"backoff_level"`
+	Restricted      bool      `json:"restricted"`
+	Probe           bool      `json:"probe"`
+	IntervalMin     int       `json:"interval_min"`
+	ConnectedAt     int64     `json:"connected_at,omitempty"`
+	LastClose       string    `json:"last_close,omitempty"`
+	WakeLock        bool      `json:"wakelock"`
 	HostsIPs        []string  `json:"hosts_ips,omitempty"`
 }
 
 type Keeper struct {
 	cfg       Config
+	fc        FileConfig
 	sh        *Shell
 	st        Status
 	consecErr int
 	drops     map[string][]time.Time
 	logf      *os.File
 	hist      *History
+
+	level       int    // 退避等级，每受限一轮 +1
+	restricted  bool   // 上一轮判定为联网受限
+	light       bool   // GMS 放开后仍连不上，后续改走轻量探测
+	roundFailed bool   // 本轮重连是否失败
+	cfgWarned   bool   // 配置读取失败只提示一次
+	quietLogged string // 免检测原因变化时才记日志
 }
 
 func (k *Keeper) log(format string, a ...any) {
@@ -99,6 +122,23 @@ func (k *Keeper) observe(g GcmState) {
 	if t := g.lastServerData(); t.After(k.st.LastServerRx) {
 		k.st.LastServerRx = t
 	}
+	var closeMsg string
+	var closeT time.Time
+	for _, e := range g.Events {
+		switch {
+		case e.Msg == "Connected":
+			if e.T.Unix() > k.st.ConnectedAt {
+				k.st.ConnectedAt = e.T.Unix()
+			}
+		case strings.HasPrefix(e.Msg, "Close "):
+			if e.T.After(closeT) {
+				closeT, closeMsg = e.T, e.T.Format("15:04:05")+" "+e.Msg
+			}
+		}
+	}
+	if closeMsg != "" {
+		k.st.LastClose = closeMsg
+	}
 }
 
 // waitFor 轮询 GcmService，直到 since 之后出现满足 pred 的事件或超时。
@@ -119,35 +159,36 @@ func (k *Keeper) waitFor(since time.Time, timeout time.Duration, pred func(strin
 }
 
 // cycle 是一次完整检查：近期有数据→跳过；否则发心跳，没有 Ack 就判定假在线并强制重连。
-func (k *Keeper) cycle() {
+// 返回本轮最新的 GcmState、三星状态，以及 dump 是否成功（失败时不记录历史采样）。
+func (k *Keeper) cycle() (GcmState, SamsungGms, bool) {
 	k.st.Checks++
+	k.roundFailed = false
 	if n, err := ensureFirewall(); err != nil {
 		k.log("ERROR 放行规则写入失败：%v", err)
 	} else if n > 0 {
 		k.st.FirewallFixes += n
 		k.log("补上三星防火墙放行规则 %d 条", n)
 	}
-	k.fixSamsung()
+	sam := k.fixSamsung()
 	g, err := k.sh.dump()
 	if err != nil {
 		k.st.LastCheck = "error: " + err.Error()
 		k.log("ERROR %v", err)
-		return
+		return GcmState{}, sam, false
 	}
 	k.observe(g)
 	if !g.Connected {
 		k.log("未连接（网络 %s），尝试重连", g.InUse)
-		k.reconnect(g, "not-connected")
-		return
+		return k.reconnect(g, "not-connected"), sam, true
 	}
 	if age := time.Since(g.lastServerData()); age < k.cfg.FreshWindow {
 		k.st.LastCheck = fmt.Sprintf("alive: %ds 前收到过数据", int(age.Seconds()))
-		return
+		return g, sam, true
 	}
 	t0 := time.Now().Add(-500 * time.Millisecond)
 	if err := k.sh.broadcast(actHeartbeat); err != nil {
 		k.log("ERROR %v", err)
-		return
+		return g, sam, true
 	}
 	k.st.Heartbeats++
 	if _, g2, ok := k.waitFor(t0, k.cfg.AckWait, func(m string) bool {
@@ -156,22 +197,22 @@ func (k *Keeper) cycle() {
 		k.observe(g2)
 		k.consecErr = 0
 		k.st.LastCheck = "alive: 心跳已确认"
-		return
+		return g2, sam, true
 	} else {
 		k.observe(g2)
 		if _, sent := g2.findAfter(t0, func(m string) bool { return strings.HasPrefix(m, "Sent Client HB") }); !sent {
 			k.st.LastCheck = "skip: GMS 未执行心跳（限频）"
 			k.log("心跳未被 GMS 执行（可能限频），本轮跳过")
-			return
+			return g2, sam, true
 		}
 	}
 	k.st.Zombies++
 	k.recordDrop(g.IP)
 	k.log("假在线：%s/%s:%d 心跳 %ds 无 Ack，强制重连", g.Host, g.IP, g.Port, int(k.cfg.AckWait.Seconds()))
-	k.reconnect(g, "zombie")
+	return k.reconnect(g, "zombie"), sam, true
 }
 
-func (k *Keeper) reconnect(g GcmState, reason string) {
+func (k *Keeper) reconnect(g GcmState, reason string) GcmState {
 	t0 := time.Now().Add(-500 * time.Millisecond)
 	killed := 0
 	if g.Connected {
@@ -182,12 +223,13 @@ func (k *Keeper) reconnect(g GcmState, reason string) {
 	k.st.Reconnects++
 	e, g2, ok := k.waitFor(t0, k.cfg.ReconnectWait, func(m string) bool { return m == "Connected" })
 	k.observe(g2)
+	k.roundFailed = !ok
 	if ok {
 		k.consecErr = 0
 		k.st.LastCheck = "reconnected(" + reason + ")"
 		k.log("重连成功（%s，销毁 %d 个 socket）用时 %.1fs → %s/%s:%d", reason, killed,
 			e.T.Sub(t0).Seconds(), g2.Host, g2.IP, g2.Port)
-		return
+		return g2
 	}
 	k.consecErr++
 	k.st.ReconnectFail++
@@ -196,6 +238,7 @@ func (k *Keeper) reconnect(g GcmState, reason string) {
 	if k.consecErr >= k.cfg.FailSwitch {
 		k.switchIP("连续重连失败", map[string]bool{g.IP: true})
 	}
+	return g2
 }
 
 func (k *Keeper) recordDrop(ip string) {
@@ -218,6 +261,10 @@ func (k *Keeper) recordDrop(ip string) {
 }
 
 func (k *Keeper) switchIP(why string, exclude map[string]bool) {
+	if !k.st.SamsungGmsOK {
+		k.log("需要换 IP（%s），但 GMS 当前无法联网，换 IP 无意义，跳过", why)
+		return
+	}
 	if !k.cfg.AutoHosts {
 		k.log("需要换 IP（%s），但自动 hosts 已关闭", why)
 		return
@@ -250,21 +297,87 @@ func (k *Keeper) switchIP(why string, exclude map[string]bool) {
 	k.reconnect(g, "hosts-switched")
 }
 
-// recordHistory 在每轮检查后采样一次，供 App 画 24 小时图表。
-func (k *Keeper) recordHistory() {
+// recordHistory 用本轮已经取到的状态采样一次，供 App 画 24 小时图表；不再重复执行 dumpsys。
+func (k *Keeper) recordHistory(g GcmState, sam SamsungGms) {
 	if k.hist == nil {
 		return
 	}
-	g, err := k.sh.dump()
-	if err != nil {
+	k.hist.record(g, sam, sam.GmsOK)
+}
+
+// reloadConfig 每轮重读 config.json，改设置无需重启守护程序。
+func (k *Keeper) reloadConfig() {
+	fc, ok := loadFileConfig(k.cfg.Dir)
+	k.fc = fc
+	k.st.NightCalibrated = len(fc.NightKeys) > 0 || isSamsung()
+	k.st.PowerSave = powerSaveMode()
+	if !ok && !k.cfgWarned {
+		k.cfgWarned = true
+		k.log("WARN 未读到有效的 config.json，使用默认设置")
+	}
+}
+
+// inQuietWindow 判断当前是否落在手动设置的免检测时段内。
+func (k *Keeper) inQuietWindow(now time.Time) bool {
+	s, e, ok := k.fc.quietMinutes()
+	return ok && inQuiet(now, s, e)
+}
+
+// enterQuiet 进入免检测：只记录状态，不取 wakelock、不做任何探测。
+func (k *Keeper) enterQuiet(reason, until string) {
+	k.st.Quiet, k.st.QuietReason, k.st.QuietUntil = true, reason, until
+	k.st.WakeLock, k.st.Probe = false, false
+	k.st.LastCheck = "quiet: " + reason
+	if k.quietLogged != reason {
+		k.quietLogged = reason
+		if until != "" {
+			k.log("进入免检测时段（%s），%s 之前不检测", reason, until)
+		} else {
+			k.log("进入免检测（%s）", reason)
+		}
+	}
+}
+
+// updateBackoff 按本轮结果更新退避：放开后 GMS 仍连不上或重连失败即视为受限。
+// 普通省电模式下放开通常能成功，因此不会误退避。
+func (k *Keeper) updateBackoff(sam SamsungGms) {
+	switch {
+	case !sam.GmsOK:
+		k.level++
+		k.restricted, k.light = true, true
+		k.log("联网受限：放开后 GMS 仍无法联网（整机可联网=%v），转轻量探测，退避 level %d", sam.SelfOK, k.level)
+	case k.roundFailed:
+		k.level++
+		k.restricted, k.light = true, false
+		k.log("重连失败，退避 level %d", k.level)
+	default:
+		k.level, k.restricted, k.light = 0, false, false
+	}
+}
+
+// probeRound 是退避期间的轻量探测：只读状态，不补防火墙、不发心跳、不重连、不换 IP。
+func (k *Keeper) probeRound() {
+	sa := samsungState()
+	k.applySamsung(sa)
+	k.st.Checks++
+	k.st.Probe = true
+	if sa.GmsOK {
+		k.level, k.restricted, k.light = 0, false, false
+		k.st.LastCheck = "probe: 联网已恢复"
+		k.log("轻量探测：GMS 已能联网，下一轮恢复正常检查")
 		return
 	}
-	sa, _ := k.sh.samsungGms()
-	gmsOK := true
-	if sa.Limit && sa.GmsUid > 0 {
-		gmsOK = uidCanConnect(sa.GmsUid)
+	k.level++
+	k.restricted = true
+	k.st.LastCheck = fmt.Sprintf("probe: 受限中（level %d）", k.level)
+}
+
+// nextInterval 返回下一轮检查的间隔。
+func (k *Keeper) nextInterval() time.Duration {
+	if !k.fc.BackoffEnabled || k.level <= 0 {
+		return k.cfg.Interval
 	}
-	k.hist.record(g, sa, gmsOK)
+	return backoffInterval(k.cfg.Interval, time.Duration(k.fc.BackoffMaxMin)*time.Minute, k.level)
 }
 
 func lockSingle(dir string) (*os.File, error) {
@@ -306,21 +419,67 @@ func daemon(cfg Config) error {
 		return err
 	}
 	k.st.Wakeable = wt.Wakeable
+	k.st.SamsungPresent = isSamsung()
 	k.log("启动 v%s pid=%d 周期=%s 唤醒定时器=%v", version, os.Getpid(), cfg.Interval, wt.Wakeable)
+	wakeWarned := false
 	lastZone := time.Now()
 	for {
-		acquireWakeLock(90 * time.Second)
 		if time.Since(lastZone) > time.Hour {
 			k.sh.loc, lastZone = localZone(), time.Now()
 		}
-		if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
-			k.st.LastCheck = "disabled"
-		} else {
-			k.cycle()
-			k.recordHistory()
+		k.reloadConfig()
+		now := time.Now().In(k.sh.loc)
+		idle := time.Duration(k.fc.IdlePollMin) * time.Minute
+		next := k.cfg.Interval
+		watchStandby := false
+		k.st.Probe = false
+		switch {
+		case k.fc.QuietEnabled && k.inQuietWindow(now):
+			s, e, _ := k.fc.quietMinutes()
+			k.enterQuiet("manual", k.fc.QuietEnd)
+			next = quietRemaining(now, s, e)
+			if idle < next {
+				next = idle
+			}
+		case k.fc.NightAutoEnabled && nightPowerSave(k.fc.NightKeys, now):
+			k.enterQuiet("night-power-save", "")
+			// 内置三星识别时监听 opt_standby.xml，系统退出优化会立即醒来；
+			// 同时按常规周期轮询兜底（监测不可用或窗口到期时不至于长期停留在免检测）。
+			next = k.cfg.Interval
+			watchStandby = len(k.fc.NightKeys) == 0
+		default:
+			k.quietLogged = ""
+			k.st.Quiet, k.st.QuietReason, k.st.QuietUntil = false, "", ""
+			if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
+				k.st.LastCheck = "disabled"
+			} else if k.fc.BackoffEnabled && k.light {
+				k.st.WakeLock = acquireWakeLock(30 * time.Second)
+				k.probeRound()
+			} else {
+				k.st.WakeLock = acquireWakeLock(90 * time.Second)
+				if !k.st.WakeLock && !wakeWarned {
+					wakeWarned = true
+					k.log("WARN 无法持有 wakelock，休眠时的检查可能被打断")
+				}
+				if g, sam, ok := k.cycle(); ok {
+					k.recordHistory(g, sam)
+					if k.fc.BackoffEnabled {
+						k.updateBackoff(sam)
+					} else {
+						k.level, k.restricted, k.light = 0, false, false
+					}
+				}
+			}
+			next = k.nextInterval()
 		}
+		k.st.BackoffLevel, k.st.Restricted = k.level, k.restricted
+		k.st.IntervalMin = int(next / time.Minute)
 		k.saveStatus()
 		releaseWakeLock()
+		wt.WatchStandby(watchStandby)
+		if err := wt.Reset(next); err != nil {
+			return err
+		}
 		if _, err := wt.Wait(); err != nil {
 			return err
 		}
@@ -356,13 +515,15 @@ func main() {
 		}
 	case "samsung":
 		k := &Keeper{cfg: cfg, sh: &Shell{loc: localZone()}, drops: map[string][]time.Time{}}
-		sa, e := k.sh.samsungGms()
-		err = e
-		fmt.Printf("present=%v limit=%v charging=%v gms_uid=%d uids=%v gms_can_connect=%v\n",
-			sa.Present, sa.Limit, sa.Charging, sa.GmsUid, sa.Uids, sa.GmsUid > 0 && uidCanConnect(sa.GmsUid))
+		var sa SamsungGms
 		if len(os.Args) > 2 && os.Args[2] == "fix" {
-			fmt.Println("fixed:", k.fixSamsung())
+			sa = k.fixSamsung()
+			fmt.Println("fixed:", sa.GmsOK)
+		} else {
+			sa = samsungState()
 		}
+		fmt.Printf("present=%v limit=%v charging=%v gms_uid=%d uids=%v gms_can_connect=%v self_can_connect=%v\n",
+			sa.Present, sa.Limit, sa.Charging, sa.GmsUid, sa.Uids, sa.GmsOK, sa.SelfOK)
 	case "snapshot":
 		b, _ := json.Marshal(snapshot(cfg))
 		fmt.Println(string(b))
