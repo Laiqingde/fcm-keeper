@@ -2,6 +2,22 @@
 
 格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。App 和守护程序各自有版本号：App 的 APK 里内置了对应版本的守护程序。
 
+## [App 0.6.2 / 守护程序 0.7.3] — 2026-12-16
+
+系统退出夜间省电后立即恢复检测状态，不再等下一轮 3 分钟轮询；App 的 Kotlin 代码没有改动，只是 APK 内置的守护程序换新。
+
+### 守护程序（`daemon/`）
+- `night-power-save` 免检测期间用 inotify 监听智能管理器的 `opt_standby.xml`（`IN_CLOSE_WRITE | IN_MOVED_TO`）。三星退出睡眠待机优化并写回 `PREF_KEY_IN_SLEEP_STANDBY_OPTIMIZATION_PERIOD=false` 时，守护程序立即醒来重新判定并更新 `status.json`（短暂持有 5 秒 wakelock 避免中途休眠）；App 首页/通知随后自动刷新。
+- 3 分钟唤醒定时器保留作兜底：监听不可用、`ibs_*` 窗口到期等情况仍按原逻辑恢复；手动免检测和 `night_keys` 覆盖分支不受影响。
+- 监听只关注 `opt_standby.xml` 的写入完成或原子替换，其他偏好文件变化不会唤醒。
+
+### App
+- versionCode 10 / versionName 0.6.2。
+
+### 验证
+- 单测 `TestWakeTimerWatchFileChange`：无关文件变化不唤醒，`opt_standby.xml` 变化立即唤醒。
+- 真机（SM-S9210，Android 16）：守护程序 0.7.3 进入 `night-power-save` 后，将 `opt_standby.xml` 的标志写回 `false`，`status.json` 在 2.4 秒内更新为 `quiet=false`（此前依赖 3 分钟轮询，手动关闭后实测延迟约 87 秒）；验证后窗口与偏好已恢复为 `0:00–7:00` / `false`。
+
 ## [App 0.6.1 / 守护程序 0.7.2] — 2026-12-15
 
 修正 0.6.0 的夜间省电标定错误：上一版把 `secure/restart_nap_after_start` 当成了夜间省电标志，实际它只是 SystemUI 记录的 Doze（熄屏/AOD）状态——设备熄屏走 Doze 时置 1、亮屏清零，白天静止同样会置 1；而且 SystemUI 若在 `sys.boot_completed=1` 前启动，其 `DreamMonitor` 会直接跳过监听，重启后该标志根本不会再更新。

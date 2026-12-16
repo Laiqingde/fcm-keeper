@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.7.2"
+const version = "0.7.3"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -431,6 +431,7 @@ func daemon(cfg Config) error {
 		now := time.Now().In(k.sh.loc)
 		idle := time.Duration(k.fc.IdlePollMin) * time.Minute
 		next := k.cfg.Interval
+		watchStandby := false
 		k.st.Probe = false
 		switch {
 		case k.fc.QuietEnabled && k.inQuietWindow(now):
@@ -442,9 +443,10 @@ func daemon(cfg Config) error {
 			}
 		case k.fc.NightAutoEnabled && nightPowerSave(k.fc.NightKeys, now):
 			k.enterQuiet("night-power-save", "")
-			// 这个原因没有可算的结束时刻（亮屏才解除），所以按常规周期轮询，保证解除后 3 分钟内恢复检查；
-			// 免检测轮只读一个设置项、不取 wakelock，代价可忽略。
+			// 内置三星识别时监听 opt_standby.xml，系统退出优化会立即醒来；
+			// 同时按常规周期轮询兜底（监测不可用或窗口到期时不至于长期停留在免检测）。
 			next = k.cfg.Interval
+			watchStandby = len(k.fc.NightKeys) == 0
 		default:
 			k.quietLogged = ""
 			k.st.Quiet, k.st.QuietReason, k.st.QuietUntil = false, "", ""
@@ -474,6 +476,7 @@ func daemon(cfg Config) error {
 		k.st.IntervalMin = int(next / time.Minute)
 		k.saveStatus()
 		releaseWakeLock()
+		wt.WatchStandby(watchStandby)
 		if err := wt.Reset(next); err != nil {
 			return err
 		}
