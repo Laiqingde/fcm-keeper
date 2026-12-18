@@ -98,7 +98,15 @@ class MainActivity : Activity() {
     private lateinit var delayPick: TextView
     private lateinit var timeline: TimelineChart
     private lateinit var timelinePick: TextView
+    private lateinit var recentSummary: TextView
     private lateinit var recent: LinearLayout
+    private lateinit var recentPager: LinearLayout
+    private lateinit var recentPrev: TextView
+    private lateinit var recentNext: TextView
+    private lateinit var recentPageInfo: TextView
+    private var recentRows: List<PushRow> = emptyList()
+    private var recentPage = 0
+    private var recentSig = ""
     // 在用的 FCM 应用
     private lateinit var appSummary: TextView
     private lateinit var appWithBtn: TextView
@@ -306,9 +314,21 @@ class MainActivity : Activity() {
 
         // ── 最近推送 ──
         val rc = card(detailContent)
-        header(rc, "最近推送")
+        recentSummary = header(rc, "最近推送")
         recent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         rc.addView(recent)
+        recentPrev = pill("上一页", pal.textPrimary, pal.neutral) { goRecentPage(-1) }
+        recentNext = pill("下一页", pal.textPrimary, pal.neutral) { goRecentPage(1) }
+        recentPageInfo = text(13f, pal.textSecondary).apply { gravity = Gravity.CENTER }
+        recentPager = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(10), 0, 0)
+            addView(recentPrev)
+            addView(recentPageInfo, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(recentNext)
+        }
+        rc.addView(recentPager)
 
         // ── 在用 FCM 应用 ──
         val ac = card(detailContent)
@@ -533,7 +553,7 @@ class MainActivity : Activity() {
         h.optJSONArray("closes")?.let { a -> for (i in 0 until a.length()) closes += a.getLong(i) }
         val unblocks = mutableListOf<Long>()
         h.optJSONArray("unblocks")?.let { a -> for (i in 0 until a.length()) unblocks += a.getLong(i) }
-        val recent = pushes.takeLast(10).reversed().map { p ->
+        val recent = pushes.takeLast(RECENT_MAX).reversed().map { p ->
             val (name, icon) = appInfo(p.pkg)
             PushRow(p, name, icon)
         }
@@ -559,8 +579,11 @@ class MainActivity : Activity() {
         delayPick.text = "点按或左右拖动查看每条推送"
         timeline.from = from; timeline.to = now; timeline.samples = emptyList(); timeline.closes = emptyList()
         timelinePick.text = "点按或左右拖动时间带查看当时的状态"
+        recentRows = emptyList(); recentPage = 0; recentSig = "empty"
+        recentSummary.text = ""
         recent.removeAllViews()
         recent.addView(text(13f, pal.textSecondary).apply { text = "暂无" })
+        recentPager.visibility = View.GONE
         lastApps = emptyList(); appsSig = ""
         appSummary.text = ""
         appsList.removeAllViews()
@@ -616,9 +639,45 @@ class MainActivity : Activity() {
             timelinePick.text = "点按或左右拖动时间带查看当时的状态（已记录 ${dur(p.now - p.samples.first().t)}）"
         }
 
+        recentRows = p.recent
+        val pages = maxOf(1, (recentRows.size + RECENT_PAGE_SIZE - 1) / RECENT_PAGE_SIZE)
+        if (recentPage >= pages) recentPage = pages - 1
+        renderRecent()
+        lastApps = p.apps
+        renderApps()
+        detailBody.text = buildDetailText(detailJson ?: p.json)
+    }
+
+    private fun renderRecent() {
+        val rows = recentRows
+        if (rows.isEmpty()) {
+            recentSummary.text = ""
+            if (recentSig != "empty") {
+                recentSig = "empty"
+                recent.removeAllViews()
+                recent.addView(text(13f, pal.textSecondary).apply { text = "暂无" })
+            }
+            recentPager.visibility = View.GONE
+            return
+        }
+        recentSummary.text = "最近 ${rows.size} 条"
+        val pages = (rows.size + RECENT_PAGE_SIZE - 1) / RECENT_PAGE_SIZE
+        val page = recentPage.coerceIn(0, pages - 1)
+        recentPager.visibility = if (pages > 1) View.VISIBLE else View.GONE
+        recentPageInfo.text = "第 ${page + 1} / $pages 页"
+        recentPrev.isEnabled = page > 0
+        recentPrev.alpha = if (page > 0) 1f else 0.35f
+        recentNext.isEnabled = page < pages - 1
+        recentNext.alpha = if (page < pages - 1) 1f else 0.35f
+
+        val slice = rows.drop(page * RECENT_PAGE_SIZE).take(RECENT_PAGE_SIZE)
+        val sig = "$page|" + slice.joinToString("|") {
+            "${it.push.t}:${it.push.pkg}:${it.push.delay}:${it.push.dropped}"
+        }
+        if (sig == recentSig) return
+        recentSig = sig
         recent.removeAllViews()
-        if (p.recent.isEmpty()) recent.addView(text(13f, pal.textSecondary).apply { text = "暂无" })
-        for (row in p.recent) {
+        for (row in slice) {
             val pt = row.push
             val late = pt.delay > 60 || pt.dropped
             recent.addView(LinearLayout(this).apply {
@@ -640,9 +699,14 @@ class MainActivity : Activity() {
                 })
             })
         }
-        lastApps = p.apps
-        renderApps()
-        detailBody.text = buildDetailText(detailJson ?: p.json)
+    }
+
+    private fun goRecentPage(delta: Int) {
+        val pages = maxOf(1, (recentRows.size + RECENT_PAGE_SIZE - 1) / RECENT_PAGE_SIZE)
+        val target = (recentPage + delta).coerceIn(0, pages - 1)
+        if (target == recentPage) return
+        recentPage = target
+        renderRecent()
     }
 
     private fun renderApps() {
@@ -891,6 +955,8 @@ class MainActivity : Activity() {
 
     companion object {
         private const val HISTORY_REFRESH_MS = 60_000L
+        private const val RECENT_MAX = 50
+        private const val RECENT_PAGE_SIZE = 5
         private const val ABOUT = "让国行三星手机在不开代理的情况下也能及时收到 Google 推送（FCM）。\n\n" +
             "三星国行系统在「没充电且访问不了 Google」时会切断 Google Play 服务的联网，" +
             "推送因此中断或积压。本应用内置一个 root 守护程序：每 3 分钟检查一次，" +

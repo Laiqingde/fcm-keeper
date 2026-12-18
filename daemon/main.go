@@ -11,7 +11,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const version = "0.7.4"
+const version = "0.7.5"
 
 type Config struct {
 	Interval      time.Duration // 检查周期
@@ -448,6 +448,9 @@ func daemon(cfg Config) error {
 			next = k.cfg.Interval
 			watchStandby = len(k.fc.NightKeys) == 0
 		default:
+			if k.st.Quiet {
+				k.log("退出免检测（%s），恢复正常检查", k.quietLogged)
+			}
 			k.quietLogged = ""
 			k.st.Quiet, k.st.QuietReason, k.st.QuietUntil = false, "", ""
 			if _, err := os.Stat(cfg.Dir + "/disable"); err == nil {
